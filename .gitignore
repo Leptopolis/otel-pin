@@ -1,0 +1,47 @@
+# --- Build directories ---
+build/
+cmake-build-*/
+out/
+bin/
+lib/
+*.so
+*.dll
+*.dylib
+*.a
+*.lib
+*.o
+*.obj
+
+# --- CMake artifacts ---
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+install_manifest.txt
+compile_commands.json
+
+# --- IDEs and Editors ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*.sublime-project
+*.sublime-workspace
+.DS_Store
+
+# --- Dependency managers ---
+vcpkg_installed/
+conan/
+
+# --- OpenTelemetry / PIN specific ---
+*.log
+*.out
+trace.json
+# Игнорируем локальные конфиги OTel, если они есть
+otel-collector-config.yaml
+docker-compose.yml
+
+# --- Python (если понадобятся скрипты для анализа) ---
+__pycache__/
+*.py[cod]
+.venv/
