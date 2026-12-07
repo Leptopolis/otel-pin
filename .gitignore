@@ -1,9 +1,14 @@
-# --- Build directories ---
+# ==========================================
+# C++ / CMake / Intel PIN
+# ==========================================
+# Директории сборки
 build/
 cmake-build-*/
 out/
 bin/
 lib/
+
+# Бинарные файлы и объекты
 *.so
 *.dll
 *.dylib
@@ -11,8 +16,10 @@ lib/
 *.lib
 *.o
 *.obj
+*.out
+test_app
 
-# --- CMake artifacts ---
+# Артефакты CMake
 CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake
@@ -20,29 +27,65 @@ Makefile
 install_manifest.txt
 compile_commands.json
 
-# --- IDEs and Editors ---
+# Локальная папка с Intel PIN (не коммитим исходники и бинарники PIN)
+pin-*-gcc-linux/
+pin-*-msvc-windows/
+PIN_ROOT/
+
+# ==========================================
+# Python / Django
+# ==========================================
+# Кэш Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Виртуальные окружения
+venv/
+env/
+.venv/
+ENV/
+
+# Базы данных Django
+*.sqlite3
+db.sqlite3
+
+# Статика Django (если собираете)
+/staticfiles/
+/media/
+
+# ==========================================
+# Docker
+# ==========================================
+*.log
+
+# ==========================================
+# IDE / Редакторы
+# ==========================================
 .vscode/
 .idea/
 *.swp
 *.swo
 *.sublime-project
 *.sublime-workspace
+.vs/
+
+# ==========================================
+# ОС
+# ==========================================
+# macOS
 .DS_Store
+.AppleDouble
+.LSOverride
 
-# --- Dependency managers ---
-vcpkg_installed/
-conan/
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
 
-# --- OpenTelemetry / PIN specific ---
-*.log
-*.out
-trace.json
-# Игнорируем локальные конфиги OTel, если они есть
-otel-collector-config.yaml
-docker-compose.yml
-
-# --- Python (если понадобятся скрипты для анализа) ---
-__pycache__/
-*.py[cod]
-.venv/
+# Linux
+*~
+.directory
+.Trash-*
 ./pin-3.30-98830-g1d7b601b3-gcc-linux
