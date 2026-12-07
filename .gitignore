@@ -45,3 +45,4 @@ docker-compose.yml
 __pycache__/
 *.py[cod]
 .venv/
+./pin-3.30-98830-g1d7b601b3-gcc-linux
