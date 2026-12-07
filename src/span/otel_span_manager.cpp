@@ -1,25 +1,53 @@
-// otel_span_manager.cpp
 #include "otel_span_manager.h"
-
 #include "opentelemetry/trace/provider.h"
 #include "opentelemetry/trace/tracer.h"
 #include "opentelemetry/trace/span.h"
-#include "opentelemetry/common/attribute_value.h"
+#include "opentelemetry/sdk/trace/tracer_provider_factory.h"
+#include "opentelemetry/sdk/trace/batch_span_processor_factory.h"
+#include "opentelemetry/exporters/otlp/otlp_http_exporter_factory.h"
+// Заголовочный файл для доступа к методам SDK (ForceFlush/Shutdown)
+#include "opentelemetry/sdk/trace/tracer_provider.h"
+#include <unordered_map>
 
 namespace trace_api = opentelemetry::trace;
-namespace common    = opentelemetry::common;
+namespace sdk_trace = opentelemetry::sdk::trace;
+namespace otlp      = opentelemetry::exporter::otlp;
 
-// Tracer — глобальный, создаётся один раз
-static std::shared_ptr<trace_api::Tracer> g_tracer;
+// Инициализируем по умолчанию
+static std::shared_ptr<sdk_trace::TracerProvider> g_sdk_tracer_provider;
+static opentelemetry::nostd::shared_ptr<trace_api::Tracer> g_tracer;
 
-// Thread-local хранилище активных спанов: имя_функции -> shared_ptr<Span>
-static thread_local std::unordered_map<std::string, std::shared_ptr<trace_api::Span>>
-    t_active_spans;
+// В thread_local также используем nostd::shared_ptr
+static thread_local std::unordered_map<std::string, opentelemetry::nostd::shared_ptr<trace_api::Span>> t_active_spans;
 
 void InitOtelTracer()
 {
-    auto provider = trace_api::Provider::GetTracerProvider();
-    g_tracer = provider->GetTracer("pin.memory.write.tracer", "1.0.0");
+    otlp::OtlpHttpExporterOptions exporter_opts;
+    exporter_opts.url = "http://localhost:4318/v1/traces";
+
+    auto exporter = otlp::OtlpHttpExporterFactory::Create(exporter_opts);
+
+    sdk_trace::BatchSpanProcessorOptions batch_opts;
+    batch_opts.max_queue_size = 2048;
+    batch_opts.schedule_delay_millis = std::chrono::milliseconds(500);
+    batch_opts.max_export_batch_size = 512;
+
+    auto processor = sdk_trace::BatchSpanProcessorFactory::Create(
+        std::move(exporter), batch_opts);
+
+    std::unique_ptr<sdk_trace::TracerProvider> provider_unique = 
+        sdk_trace::TracerProviderFactory::Create(std::move(processor));
+        
+    g_sdk_tracer_provider = std::shared_ptr<sdk_trace::TracerProvider>(std::move(provider_unique));
+
+    opentelemetry::nostd::shared_ptr<trace_api::TracerProvider> provider_nostd = 
+        opentelemetry::nostd::shared_ptr<trace_api::TracerProvider>(
+            std::shared_ptr<trace_api::TracerProvider>(g_sdk_tracer_provider));
+
+    trace_api::Provider::SetTracerProvider(provider_nostd);
+
+    g_tracer = trace_api::Provider::GetTracerProvider()->GetTracer(
+        "pin.memory.write.tracer", "1.0.0");
 }
 
 void RecordMemoryWriteAsSpanEvent(const std::string& function_name,
@@ -32,8 +60,6 @@ void RecordMemoryWriteAsSpanEvent(const std::string& function_name,
 
     auto it = t_active_spans.find(function_name);
     if (it == t_active_spans.end()) {
-        // --- Первое изменение памяти этой функцией в данном потоке ---
-        // Создаём спан. В атрибутах можно указать функцию и поток.
         auto span = g_tracer->StartSpan(
             "memwrite." + function_name,
             {
@@ -41,30 +67,24 @@ void RecordMemoryWriteAsSpanEvent(const std::string& function_name,
                 {"thread.id",       static_cast<int64_t>(thread_id)}
             });
 
-        // Добавляем начальное событие
-        span->AddEvent("memory.write",
-            {
-                {"memory.address", static_cast<int64_t>(address)},
-                {"memory.value",   static_cast<int64_t>(value)},
-                {"memory.size",    static_cast<int64_t>(size)}
-            });
+        span->AddEvent("memory.write", {
+            {"memory.address", static_cast<int64_t>(address)},
+            {"memory.value",   static_cast<int64_t>(value)},
+            {"memory.size",    static_cast<int64_t>(size)}
+        });
 
-        // Сохраняем спан как активный для этой функции в этом потоке
         t_active_spans.emplace(function_name, std::move(span));
     } else {
-        // --- Функция уже имеет активный спан: добавляем событие ---
-        it->second->AddEvent("memory.write",
-            {
-                {"memory.address", static_cast<int64_t>(address)},
-                {"memory.value",   static_cast<int64_t>(value)},
-                {"memory.size",    static_cast<int64_t>(size)}
-            });
+        it->second->AddEvent("memory.write", {
+            {"memory.address", static_cast<int64_t>(address)},
+            {"memory.value",   static_cast<int64_t>(value)},
+            {"memory.size",    static_cast<int64_t>(size)}
+        });
     }
 }
 
 void FinalizeThreadSpans(uint32_t thread_id)
 {
-    // Завершаем все спаны, оставшиеся активными в этом потоке
     for (auto& [func_name, span] : t_active_spans) {
         if (span) {
             span->SetAttribute("thread.id", static_cast<int64_t>(thread_id));
@@ -76,16 +96,12 @@ void FinalizeThreadSpans(uint32_t thread_id)
 
 void ShutdownOtelTracer()
 {
-    // Принудительно завершаем спаны текущего потока (на случай, если fini
-    // для какого-то потока не был вызван)
     FinalizeThreadSpans(0);
-
-    // Flush и shutdown trace provider'а
-    if (auto provider = trace_api::Provider::GetTracerProvider()) {
-        // В зависимости от версии SDK может потребоваться
-        // dynamic_cast к sdk::trace::TracerProvider для ForceFlush/Shutdown
-        // Здесь показан общий подход:
-        // provider->ForceFlush(std::chrono::seconds(5));
-        // provider->Shutdown();
+    
+    if (g_sdk_tracer_provider) {
+        g_sdk_tracer_provider->ForceFlush(std::chrono::seconds(5));
+        g_sdk_tracer_provider->Shutdown();
+        g_sdk_tracer_provider.reset();
     }
+    g_tracer = opentelemetry::nostd::shared_ptr<trace_api::Tracer>();
 }
