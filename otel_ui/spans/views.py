@@ -21,10 +21,15 @@ def parse_attributes(otel_attrs):
 # Эндпоинт для приема спанов от OTel Collector
 @csrf_exempt
 def receive_traces(request):
+    print("!!! DJANGO ПОЛУЧИЛ ЗАПРОС:", request.method, request.path)
+    print("!!! Content-Type:", request.content_type)
+    print("!!! Body length:", len(request.body))
+    
     if request.method != 'POST':
         return JsonResponse({"error": "Only POST allowed"}, status=405)
-
     try:
+        data = json.loads(request.body)
+        print("!!! Успешно распарсен JSON, ключи:", list(data.keys()))
         data = json.loads(request.body)
         # OTLP JSON имеет глубокую вложенность: resourceSpans -> scopeSpans -> spans
         for resource_span in data.get('resourceSpans', []):
