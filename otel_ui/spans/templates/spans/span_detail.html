@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Span: {{ span.name }}</title>
+    <style>
+        body { font-family: sans-serif; margin: 20px; }
+        .card { border: 1px solid #ccc; padding: 15px; margin-bottom: 20px; border-radius: 5px; }
+        .attributes { background-color: #f9f9f9; padding: 10px; border-radius: 3px; }
+        .event { border-left: 4px solid #007bff; margin: 10px 0; padding-left: 10px; }
+        .key { font-weight: bold; color: #555; }
+    </style>
+</head>
+<body>
+    <a href="{% url 'span-list' %}">&larr; Назад к списку</a>
+    
+    <h1>Спан: {{ span.name }}</h1>
+    
+    <div class="card">
+        <h3>Информация</h3>
+        <p><span class="key">Trace ID:</span> {{ span.trace_id }}</p>
+        <p><span class="key">Span ID:</span> {{ span.span_id }}</p>
+        <p><span class="key">Начало:</span> {{ span.start_time|date:"Y-m-d H:i:s.u" }}</p>
+        <p><span class="key">Конец:</span> {% if span.end_time %}{{ span.end_time|date:"Y-m-d H:i:s.u" }}{% else %}В процессе...{% endif %}</p>
+    </div>
+
+    <div class="card attributes">
+        <h3>Атрибуты спана</h3>
+        <ul>
+            {% for key, value in span.attributes.items %}
+                <li><span class="key">{{ key }}:</span> {{ value }}</li>
+            {% endfor %}
+        </ul>
+    </div>
+
+    <h2>События изменения памяти ({{ span.events.count }})</h2>
+    {% for event in span.events.all %}
+        <div class="event">
+            <h4>{{ event.name }} в {{ event.time|date:"H:i:s.u" }}</h4>
+            <ul>
+                {% for key, value in event.attributes.items %}
+                    <li><span class="key">{{ key }}:</span> {{ value }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+    {% empty %}
+        <p>У этого спана нет событий.</p>
+    {% endfor %}
+</body>
+</html>

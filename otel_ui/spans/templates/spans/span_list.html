@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>OTel Spans</title>
+    <style>
+        body { font-family: sans-serif; margin: 20px; }
+        table { border-collapse: collapse; width: 100%; }
+        th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+        th { background-color: #f2f2f2; }
+        a { text-decoration: none; color: #007bff; }
+        a:hover { text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <h1>Список спанов</h1>
+    <table>
+        <thead>
+            <tr>
+                <th>Имя функции (Span Name)</th>
+                <th>Время начала</th>
+                <th>Длительность (мс)</th>
+                <th>Событий</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for span in spans %}
+            <tr>
+                <td><a href="{% url 'span-detail' span.pk %}">{{ span.name }}</a></td>
+                <td>{{ span.start_time|date:"Y-m-d H:i:s.u" }}</td>
+                <td>
+                    {% if span.end_time %}
+                        {{ span.end_time|timeuntil:span.start_time }}
+                    {% else %}
+                        В процессе...
+                    {% endif %}
+                </td>
+                <td>{{ span.events.count }}</td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="4">Спанов пока нет. Запустите Pintool.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</body>
+</html>
