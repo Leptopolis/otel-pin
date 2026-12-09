@@ -4,47 +4,51 @@
     <meta charset="UTF-8">
     <title>Span: {{ span.name }}</title>
     <style>
-        body { font-family: sans-serif; margin: 20px; }
-        .card { border: 1px solid #ccc; padding: 15px; margin-bottom: 20px; border-radius: 5px; }
-        .attributes { background-color: #f9f9f9; padding: 10px; border-radius: 3px; }
-        .event { border-left: 4px solid #007bff; margin: 10px 0; padding-left: 10px; }
-        .key { font-weight: bold; color: #555; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 20px; background: #f9f9f9; }
+        .card { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        h1, h2 { color: #333; }
+        table { border-collapse: collapse; width: 100%; margin-top: 10px; }
+        th, td { border: 1px solid #ddd; padding: 10px; text-align: left; }
+        th { background-color: #4CAF50; color: white; }
+        tr:nth-child(even) { background-color: #f2f2f2; }
+        .func-badge { background: #e3f2fd; color: #1565c0; padding: 4px 8px; border-radius: 4px; font-family: monospace; font-weight: bold; }
+        .var-badge { background: #fff3e0; color: #e65100; padding: 4px 8px; border-radius: 4px; font-family: monospace; font-weight: bold; }
+        .value-badge { background: #e8f5e9; color: #2e7d32; padding: 4px 8px; border-radius: 4px; font-family: monospace; font-weight: bold; }
     </style>
 </head>
 <body>
-    <a href="{% url 'span-list' %}">&larr; Назад к списку</a>
-    
-    <h1>Спан: {{ span.name }}</h1>
+    <a href="{% url 'span-list' %}" style="text-decoration: none; color: #007bff;">&larr; Назад к списку</a>
     
     <div class="card">
-        <h3>Информация</h3>
-        <p><span class="key">Trace ID:</span> {{ span.trace_id }}</p>
-        <p><span class="key">Span ID:</span> {{ span.span_id }}</p>
-        <p><span class="key">Начало:</span> {{ span.start_time|date:"Y-m-d H:i:s.u" }}</p>
-        <p><span class="key">Конец:</span> {% if span.end_time %}{{ span.end_time|date:"Y-m-d H:i:s.u" }}{% else %}В процессе...{% endif %}</p>
+        <h1>Детали спана</h1>
+        <p><strong>Функция:</strong> <span class="func-badge">{{ span.func_name }}</span></p>
+        <p><strong>Время начала:</strong> {{ span.start_time|date:"Y-m-d H:i:s.u" }}</p>
     </div>
 
-    <div class="card attributes">
-        <h3>Атрибуты спана</h3>
-        <ul>
-            {% for key, value in span.attributes.items %}
-                <li><span class="key">{{ key }}:</span> {{ value }}</li>
-            {% endfor %}
-        </ul>
-    </div>
-
-    <h2>События изменения памяти ({{ span.events.count }})</h2>
-    {% for event in span.events.all %}
-        <div class="event">
-            <h4>{{ event.name }} в {{ event.time|date:"H:i:s.u" }}</h4>
-            <ul>
-                {% for key, value in event.attributes.items %}
-                    <li><span class="key">{{ key }}:</span> {{ value }}</li>
+    <div class="card">
+        <h2>История изменений памяти</h2>
+        <table>
+            <thead>
+                <tr>
+                    <th>Время</th>
+                    <th>Из функции</th>
+                    <th>В переменную</th>
+                    <th>Записано значение</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for event in span.events.all %}
+                <tr>
+                    <td>{{ event.time|date:"H:i:s.u" }}</td>
+                    <td><span class="func-badge">{{ span.func_name }}</span></td>
+                    <td><span class="var-badge">{{ event.mem_symbol }}</span></td>
+                    <td><span class="value-badge">{{ event.mem_value }}</span></td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="4">Нет событий.</td></tr>
                 {% endfor %}
-            </ul>
-        </div>
-    {% empty %}
-        <p>У этого спана нет событий.</p>
-    {% endfor %}
+            </tbody>
+        </table>
+    </div>
 </body>
 </html>

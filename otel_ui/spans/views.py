@@ -3,7 +3,7 @@ from datetime import datetime
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.generic import ListView, DetailView
-from .models import Span, SpanEvent
+from .models import Span, SpanEvent, LogRecord
 
 # Вспомогательная функция для парсинга OTLP-атрибутов
 def parse_attributes(otel_attrs):
@@ -91,3 +91,42 @@ class SpanDetailView(DetailView):
     model = Span
     template_name = 'spans/span_detail.html'
     context_object_name = 'span'
+
+@csrf_exempt
+def receive_logs(request):
+    if request.method != 'POST':
+        return JsonResponse({"error": "Only POST allowed"}, status=405)
+
+    try:
+        data = json.loads(request.body)
+        # OTLP JSON для логов: resourceLogs -> scopeLogs -> logRecords
+        for resource_log in data.get('resourceLogs', []):
+            for scope_log in resource_log.get('scopeLogs', []):
+                for log_data in scope_log.get('logRecords', []):
+                    time_ns = int(log_data.get('timeUnixNano', 0))
+                    timestamp = datetime.fromtimestamp(time_ns / 1e9)
+                    
+                    severity = log_data.get('severityText', 'INFO')
+                    
+                    # Тело лога обычно передается в виде stringValue
+                    body_dict = log_data.get('body', {})
+                    body = body_dict.get('stringValue', '')
+                    
+                    attributes = parse_attributes(log_data.get('attributes', []))
+
+                    LogRecord.objects.create(
+                        timestamp=timestamp,
+                        severity=severity,
+                        body=body,
+                        attributes=attributes
+                    )
+        return JsonResponse({"status": "success"}, status=200)
+    except Exception as e:
+        print(f"Error parsing Logs OTLP: {e}")
+        return JsonResponse({"error": str(e)}, status=400)
+
+class LogListView(ListView):
+    model = LogRecord
+    template_name = 'spans/log_list.html'
+    context_object_name = 'logs'
+    ordering = ['-timestamp']

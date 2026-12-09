@@ -29,7 +29,11 @@ target_link_libraries(otel_helper PRIVATE
     opentelemetry-cpp::api
     opentelemetry-cpp::trace
     opentelemetry-cpp::logs
+    opentelemetry-cpp::sdk
     opentelemetry-cpp::otlp_http_exporter
+    opentelemetry-cpp::otlp_http_log_record_exporter
+    dw       # <-- Добавлено (libdw)
+    elf      # <-- Добавлено (libelf)
     pthread
     dl
 )
