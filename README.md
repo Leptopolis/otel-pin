@@ -1,6 +1,6 @@
-#Запуск
+# Запуск
 
-##Сервер django
+## Сервер django
 ```
 python3 -m venv .venv
 
@@ -13,7 +13,7 @@ cd otel_ui
 python3 manage.py runserver
 ```
 
-##Pintool
+## Pintool
 ```
 cd src/pintool
 
@@ -29,7 +29,7 @@ ${PIN_ROOT}/pin -t ./src/pintool/obj-intel64/pintool_memwrite.so
 
 ```
 
-##OTEL-HELPER
+## OTEL-HELPER
 ```
 
 cmake -B ./build
