@@ -2,46 +2,26 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include <memory>
 #include <cstdio>
+#include <cstring>
+#include <cstdlib>
 #include <unistd.h>
 #include <csignal>
 #include <chrono>
 #include <fcntl.h>
 #include <cstdint>
+#include <sys/stat.h>
 
-// Подключаем libdw для работы с DWARF
+// libdw для DWARF
 #include <elfutils/libdw.h>
 #include <dwarf.h>
 
+// libcurl для HTTP
+#include <curl/curl.h>
+
 #include "shared_struct.h"
 
-// Заголовки OpenTelemetry
-#include "opentelemetry/trace/provider.h"
-#include "opentelemetry/trace/tracer.h"
-#include "opentelemetry/trace/span.h"
-#include "opentelemetry/sdk/trace/tracer_provider_factory.h"
-#include "opentelemetry/sdk/trace/batch_span_processor_factory.h"
-#include "opentelemetry/exporters/otlp/otlp_http_exporter_factory.h"
-
-#include "opentelemetry/logs/provider.h"
-#include "opentelemetry/logs/logger.h"
-#include "opentelemetry/sdk/logs/logger_provider_factory.h"
-#include "opentelemetry/sdk/logs/batch_log_record_processor_factory.h"
-#include "opentelemetry/exporters/otlp/otlp_http_log_record_exporter_factory.h"
-
-namespace trace_api = opentelemetry::trace;
-namespace sdk_trace = opentelemetry::sdk::trace;
-namespace logs_api  = opentelemetry::logs;
-namespace sdk_logs  = opentelemetry::sdk::logs;
-namespace otlp      = opentelemetry::exporter::otlp;
-
-struct SpanInfo {
-    opentelemetry::nostd::shared_ptr<trace_api::Span> span;
-    std::chrono::steady_clock::time_point last_update;
-};
-
-// --- ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ ДЛЯ DWARF ---
+// --- ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ ---
 struct ArrayInfo {
     uintptr_t base_addr;
     size_t total_size;
@@ -51,20 +31,95 @@ struct ArrayInfo {
 static std::unordered_map<uintptr_t, std::string> g_var_names;
 static std::vector<ArrayInfo> g_arrays;
 
-static std::shared_ptr<sdk_trace::TracerProvider> g_sdk_tracer_provider;
-static opentelemetry::nostd::shared_ptr<trace_api::Tracer> g_tracer;
-static std::unordered_map<std::string, SpanInfo> g_active_spans;
+struct EventData {
+    std::string symbol;
+    uint64_t address;
+    uint64_t value;
+    uint32_t size;
+    double time_sec;
+};
 
-static std::shared_ptr<sdk_logs::LoggerProvider> g_sdk_logger_provider;
-static opentelemetry::nostd::shared_ptr<logs_api::Logger> g_logger;
+struct ActiveSpan {
+    std::string span_id;
+    std::string function;
+    double start_time;
+    double end_time;
+    uint32_t thread_id;
+    std::vector<EventData> events;
+    std::chrono::steady_clock::time_point last_update;
+};
 
+struct LogItem {
+    double time_sec;
+    std::string function;
+    std::string symbol;
+    uint64_t address;
+    uint64_t value;
+    uint32_t size;
+    uint32_t thread_id;
+};
+
+static std::unordered_map<std::string, ActiveSpan> g_active_spans;
+static std::vector<LogItem> g_log_buffer;
+static std::chrono::steady_clock::time_point g_last_log_flush;
+
+static uint64_t g_span_counter = 1;
 static volatile sig_atomic_t g_should_stop = 0;
 static const int SPAN_IDLE_TIMEOUT_SEC = 2;
 
-// --- ЛОГИКА DWARF ---
+void SignalHandler(int) { g_should_stop = 1; }
+
+// --- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ---
+double NowEpochSec() {
+    using namespace std::chrono;
+    return duration_cast<duration<double>>(system_clock::now().time_since_epoch()).count();
+}
+
+std::string JsonEscape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default: out += c; break;
+        }
+    }
+    return out;
+}
+
+size_t CurlWriteCallback(void*, size_t size, size_t nmemb, void*) {
+    return size * nmemb;
+}
+
+void PostJson(const std::string& url, const std::string& json) {
+    CURL* curl = curl_easy_init();
+    if (!curl) return;
+
+    struct curl_slist* headers = nullptr;
+    headers = curl_slist_append(headers, "Content-Type: application/json");
+
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, json.c_str());
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteCallback);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 2L);
+
+    CURLcode res = curl_easy_perform(curl);
+    if (res != CURLE_OK) {
+        std::cerr << "[Helper] HTTP error (" << url << "): " << curl_easy_strerror(res) << std::endl;
+    }
+
+    curl_slist_free_all(headers);
+    curl_easy_cleanup(curl);
+}
+
+// --- DWARF (libdw) ---
 size_t GetTypeSize(Dwarf_Die *type_die) {
     Dwarf_Word size;
-    // dwarf_aggregate_size идеально подходит для массивов и структур
     if (dwarf_aggregate_size(type_die, &size) == 0) {
         return static_cast<size_t>(size);
     }
@@ -77,9 +132,9 @@ Dwarf_Die UnwrapType(Dwarf_Die die) {
         int tag = dwarf_tag(&die);
         if (tag == DW_TAG_volatile_type || tag == DW_TAG_const_type) {
             Dwarf_Attribute attr;
-            if (dwarf_attr(&die, DW_AT_type, &attr) != NULL) {
+            if (dwarf_attr(&die, DW_AT_type, &attr) != nullptr) {
                 Dwarf_Die inner;
-                if (dwarf_formref_die(&attr, &inner) != NULL) {
+                if (dwarf_formref_die(&attr, &inner) != nullptr) {
                     die = inner;
                     continue;
                 }
@@ -96,38 +151,31 @@ void DumpDie(Dwarf_Die *die) {
         const char* name = dwarf_diename(die);
         if (name) {
             Dwarf_Attribute attr;
-            if (dwarf_attr(die, DW_AT_location, &attr) != NULL) {
+            if (dwarf_attr(die, DW_AT_location, &attr) != nullptr) {
                 Dwarf_Op *expr;
                 size_t expr_len;
                 if (dwarf_getlocation(&attr, &expr, &expr_len) == 0) {
                     if (expr_len > 0 && expr[0].atom == DW_OP_addr) {
                         uintptr_t addr = expr[0].number;
-                        
+
                         Dwarf_Attribute type_attr;
-                        if (dwarf_attr(die, DW_AT_type, &type_attr) != NULL) {
+                        if (dwarf_attr(die, DW_AT_type, &type_attr) != nullptr) {
                             Dwarf_Die type_die;
-                            if (dwarf_formref_die(&type_attr, &type_die) != NULL) {
-                                
-                                type_die = UnwrapType(type_die); // Разворачиваем volatile/const
-                                
+                            if (dwarf_formref_die(&type_attr, &type_die) != nullptr) {
+                                type_die = UnwrapType(type_die);
+
                                 if (dwarf_tag(&type_die) == DW_TAG_array_type) {
-                                    // dwarf_aggregate_size сам посчитает общий размер (например, 40 байт для int[10])
-                                    size_t total_size = GetTypeSize(&type_die); 
-                                    
+                                    size_t total_size = GetTypeSize(&type_die);
                                     Dwarf_Attribute elem_type_attr;
                                     size_t elem_size = 1;
-                                    if (dwarf_attr(&type_die, DW_AT_type, &elem_type_attr) != NULL) {
+                                    if (dwarf_attr(&type_die, DW_AT_type, &elem_type_attr) != nullptr) {
                                         Dwarf_Die elem_die;
-                                        if (dwarf_formref_die(&elem_type_attr, &elem_die) != NULL) {
-                                            elem_die = UnwrapType(elem_die); // Разворачиваем volatile у элемента (int)
+                                        if (dwarf_formref_die(&elem_type_attr, &elem_die) != nullptr) {
+                                            elem_die = UnwrapType(elem_die);
                                             elem_size = GetTypeSize(&elem_die);
                                         }
                                     }
-
                                     if (total_size > 0 && elem_size > 0) {
-                                        std::cout << "[DWARF] Найден массив: " << name 
-                                                  << " | Base: 0x" << std::hex << addr << std::dec
-                                                  << " | Total: " << total_size << " | Elem: " << elem_size << std::endl;
                                         g_arrays.push_back({addr, total_size, elem_size, std::string(name)});
                                     }
                                 } else {
@@ -147,120 +195,123 @@ void DumpDie(Dwarf_Die *die) {
 
 void InitDwarfSymbols(const char* filename) {
     int fd = open(filename, O_RDONLY);
-    if (fd < 0) return;
+    if (fd < 0) {
+        std::cerr << "[Helper] WARNING: не удалось открыть " << filename << " для DWARF." << std::endl;
+        return;
+    }
     Dwarf *dbg = dwarf_begin(fd, DWARF_C_READ);
-    if (dbg == NULL) { close(fd); return; }
-    
+    if (dbg == nullptr) { close(fd); return; }
+
     Dwarf_Off offset = 0, next_offset;
     size_t header_size;
-    while (dwarf_nextcu(dbg, offset, &next_offset, &header_size, NULL, NULL, NULL) == 0) {
+    while (dwarf_nextcu(dbg, offset, &next_offset, &header_size, nullptr, nullptr, nullptr) == 0) {
         Dwarf_Die cudie;
-        if (dwarf_offdie(dbg, offset + header_size, &cudie) != NULL) {
+        if (dwarf_offdie(dbg, offset + header_size, &cudie) != nullptr) {
             DumpDie(&cudie);
         }
         offset = next_offset;
     }
     dwarf_end(dbg);
     close(fd);
-    std::cout << "[Helper] Итого: " << g_var_names.size() << " переменных, " << g_arrays.size() << " массивов." << std::endl;
+    std::cout << "[Helper] DWARF: загружено " << g_var_names.size()
+              << " переменных и " << g_arrays.size() << " массивов." << std::endl;
 }
 
 std::string ResolveSymbol(uintptr_t addr) {
     auto var_it = g_var_names.find(addr);
     if (var_it != g_var_names.end()) return var_it->second;
-    
+
     for (const auto& arr : g_arrays) {
         if (addr >= arr.base_addr && addr < arr.base_addr + arr.total_size) {
             size_t index = (addr - arr.base_addr) / arr.element_size;
             return arr.name + "[" + std::to_string(index) + "]";
         }
     }
-    
-    char buf[32];
-    snprintf(buf, sizeof(buf), "<mem @ 0x%lx>", addr);
+
+    char buf[48];
+    snprintf(buf, sizeof(buf), "<mem @ 0x%lx>", static_cast<unsigned long>(addr));
     return std::string(buf);
 }
 
-void SignalHandler(int) { g_should_stop = 1; }
+// --- ОТПРАВКА ДАННЫХ В DJANGO ---
+void SendSpan(const ActiveSpan& span) {
+    std::string json = "{";
+    json += "\"span_id\":\"" + JsonEscape(span.span_id) + "\",";
+    json += "\"function\":\"" + JsonEscape(span.function) + "\",";
+    json += "\"thread_id\":" + std::to_string(span.thread_id) + ",";
+    json += "\"start_time\":" + std::to_string(span.start_time) + ",";
+    json += "\"end_time\":" + std::to_string(span.end_time) + ",";
+    json += "\"events\":[";
 
-void InitOtel() {
-    otlp::OtlpHttpExporterOptions trace_exporter_opts;
-    trace_exporter_opts.url = "http://127.0.0.1:8000/v1/traces";
-    trace_exporter_opts.content_type = otlp::HttpRequestContentType::kJson;
-    auto trace_exporter = otlp::OtlpHttpExporterFactory::Create(trace_exporter_opts);
-    
-    sdk_trace::BatchSpanProcessorOptions trace_batch_opts;
-    trace_batch_opts.schedule_delay_millis = std::chrono::milliseconds(200);
-    auto trace_processor = sdk_trace::BatchSpanProcessorFactory::Create(std::move(trace_exporter), trace_batch_opts);
+    for (size_t i = 0; i < span.events.size(); ++i) {
+        const auto& ev = span.events[i];
+        if (i > 0) json += ",";
+        json += "{";
+        json += "\"symbol\":\"" + JsonEscape(ev.symbol) + "\",";
+        json += "\"address\":" + std::to_string(ev.address) + ",";
+        json += "\"value\":" + std::to_string(ev.value) + ",";
+        json += "\"size\":" + std::to_string(ev.size) + ",";
+        json += "\"time\":" + std::to_string(ev.time_sec);
+        json += "}";
+    }
+    json += "]}";
 
-    std::unique_ptr<sdk_trace::TracerProvider> provider_unique = sdk_trace::TracerProviderFactory::Create(std::move(trace_processor));
-    g_sdk_tracer_provider = std::shared_ptr<sdk_trace::TracerProvider>(std::move(provider_unique));
-    opentelemetry::nostd::shared_ptr<trace_api::TracerProvider> trace_provider_nostd = 
-        opentelemetry::nostd::shared_ptr<trace_api::TracerProvider>(std::shared_ptr<trace_api::TracerProvider>(g_sdk_tracer_provider));
-    trace_api::Provider::SetTracerProvider(trace_provider_nostd);
-    g_tracer = trace_api::Provider::GetTracerProvider()->GetTracer("pin.helper.tracer", "1.0.0");
+    PostJson("http://127.0.0.1:8000/api/ingest/span/", json);
+}
 
-    otlp::OtlpHttpLogRecordExporterOptions log_exporter_opts;
-    log_exporter_opts.url = "http://127.0.0.1:8000/v1/logs";
-    log_exporter_opts.content_type = otlp::HttpRequestContentType::kJson;
-    auto log_exporter = otlp::OtlpHttpLogRecordExporterFactory::Create(log_exporter_opts);
-    
-    sdk_logs::BatchLogRecordProcessorOptions log_batch_opts;
-    log_batch_opts.schedule_delay_millis = std::chrono::milliseconds(200);
-    auto log_processor = sdk_logs::BatchLogRecordProcessorFactory::Create(std::move(log_exporter), log_batch_opts);
-    
-    std::unique_ptr<sdk_logs::LoggerProvider> logger_provider_unique = sdk_logs::LoggerProviderFactory::Create(std::move(log_processor));
-    g_sdk_logger_provider = std::shared_ptr<sdk_logs::LoggerProvider>(std::move(logger_provider_unique));
-    opentelemetry::nostd::shared_ptr<logs_api::LoggerProvider> log_provider_nostd = 
-        opentelemetry::nostd::shared_ptr<logs_api::LoggerProvider>(std::shared_ptr<logs_api::LoggerProvider>(g_sdk_logger_provider));
-    logs_api::Provider::SetLoggerProvider(log_provider_nostd);
-    g_logger = logs_api::Provider::GetLoggerProvider()->GetLogger("pin.helper.logger", "", OPENTELEMETRY_SDK_VERSION);
+void FlushLogs() {
+    if (g_log_buffer.empty()) return;
+
+    std::string json = "{\"logs\":[";
+    for (size_t i = 0; i < g_log_buffer.size(); ++i) {
+        const auto& l = g_log_buffer[i];
+        if (i > 0) json += ",";
+        json += "{";
+        json += "\"time\":" + std::to_string(l.time_sec) + ",";
+        json += "\"function\":\"" + JsonEscape(l.function) + "\",";
+        json += "\"symbol\":\"" + JsonEscape(l.symbol) + "\",";
+        json += "\"address\":" + std::to_string(l.address) + ",";
+        json += "\"value\":" + std::to_string(l.value) + ",";
+        json += "\"size\":" + std::to_string(l.size) + ",";
+        json += "\"thread_id\":" + std::to_string(l.thread_id);
+        json += "}";
+    }
+    json += "]}";
+
+    PostJson("http://127.0.0.1:8000/api/ingest/logs/", json);
+    g_log_buffer.clear();
 }
 
 void ProcessPacket(const MemWritePacket& packet) {
-    if (!g_tracer || !g_logger) return;
-    
+    double now = NowEpochSec();
     std::string func_name(packet.function_name);
-    std::string sym_name = ResolveSymbol(packet.address); 
-    
-    auto now = std::chrono::steady_clock::now();
+    std::string sym_name = ResolveSymbol(packet.address);
 
-    // --- ЛОГИ ---
-    auto log_record = g_logger->CreateLogRecord();
-    log_record->SetTimestamp(std::chrono::system_clock::now());
-    log_record->SetSeverity(logs_api::Severity::kInfo);
-    log_record->SetBody("Memory write detected");
-    log_record->SetAttribute("memory.function", func_name);
-    log_record->SetAttribute("memory.symbol",   sym_name);
-    log_record->SetAttribute("memory.address",  static_cast<int64_t>(packet.address));
-    log_record->SetAttribute("memory.value",    static_cast<int64_t>(packet.value));
-    log_record->SetAttribute("memory.size",     static_cast<int64_t>(packet.size));
-    log_record->SetAttribute("thread.id",       static_cast<int64_t>(packet.thread_id));
-    g_logger->EmitLogRecord(std::move(log_record));
+    auto steady_now = std::chrono::steady_clock::now();
 
-    // --- СПАНЫ ---
+    // 1. Спан
     auto it = g_active_spans.find(func_name);
     if (it == g_active_spans.end()) {
-        auto span = g_tracer->StartSpan("memwrite." + func_name, {
-            {"memory.function", func_name},
-            {"thread.id", static_cast<int64_t>(packet.thread_id)}
-        });
-        span->AddEvent("memory.write", {
-            {"memory.symbol",  sym_name},
-            {"memory.address", static_cast<int64_t>(packet.address)},
-            {"memory.value",   static_cast<int64_t>(packet.value)},
-            {"memory.size",    static_cast<int64_t>(packet.size)}
-        });
-        g_active_spans.emplace(func_name, SpanInfo{std::move(span), now});
+        ActiveSpan sp;
+        sp.span_id = std::to_string(now) + "_" + std::to_string(g_span_counter++);
+        sp.function = func_name;
+        sp.start_time = now;
+        sp.end_time = now;
+        sp.thread_id = packet.thread_id;
+        sp.last_update = steady_now;
+        sp.events.push_back({sym_name, packet.address, packet.value, packet.size, now});
+        g_active_spans.emplace(func_name, std::move(sp));
     } else {
-        it->second.span->AddEvent("memory.write", {
-            {"memory.symbol",  sym_name},
-            {"memory.address", static_cast<int64_t>(packet.address)},
-            {"memory.value",   static_cast<int64_t>(packet.value)},
-            {"memory.size",    static_cast<int64_t>(packet.size)}
-        });
-        it->second.last_update = now;
+        it->second.end_time = now;
+        it->second.last_update = steady_now;
+        it->second.events.push_back({sym_name, packet.address, packet.value, packet.size, now});
     }
+
+    // 2. Лог
+    g_log_buffer.push_back({
+        now, func_name, sym_name,
+        packet.address, packet.value, packet.size, packet.thread_id
+    });
 }
 
 void CloseIdleSpans() {
@@ -268,7 +319,9 @@ void CloseIdleSpans() {
     for (auto it = g_active_spans.begin(); it != g_active_spans.end(); ) {
         auto idle_sec = std::chrono::duration_cast<std::chrono::seconds>(now - it->second.last_update).count();
         if (idle_sec >= SPAN_IDLE_TIMEOUT_SEC) {
-            it->second.span->End();
+            std::cout << "[Helper] Закрываем спан: " << it->first
+                      << " (событий: " << it->second.events.size() << ")" << std::endl;
+            SendSpan(it->second);
             it = g_active_spans.erase(it);
         } else {
             ++it;
@@ -276,32 +329,27 @@ void CloseIdleSpans() {
     }
 }
 
-void FinalizeAllSpans() {
-    for (auto& [name, info] : g_active_spans) {
-        if (info.span) info.span->End();
+void FinalizeAll() {
+    std::cout << "[Helper] Завершение работы, отправка оставшихся данных..." << std::endl;
+    for (auto& [name, sp] : g_active_spans) {
+        SendSpan(sp);
     }
     g_active_spans.clear();
-
-    if (g_sdk_tracer_provider) {
-        g_sdk_tracer_provider->ForceFlush(std::chrono::seconds(2));
-        g_sdk_tracer_provider->Shutdown();
-    }
-    if (g_sdk_logger_provider) {
-        g_sdk_logger_provider->ForceFlush(std::chrono::seconds(2));
-        g_sdk_logger_provider->Shutdown();
-    }
+    FlushLogs();
+    curl_global_cleanup();
 }
 
 int main(int argc, char* argv[]) {
     std::signal(SIGINT, SignalHandler);
     std::signal(SIGTERM, SignalHandler);
 
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+
     std::string target_bin = "./test_app";
     if (argc > 1) target_bin = argv[1];
     InitDwarfSymbols(target_bin.c_str());
 
-    InitOtel();
-    std::cout << "[Helper] Запущен. Ожидание данных..." << std::endl;
+    std::cout << "[Helper] Запущен (без OpenTelemetry). Отправка JSON в Django..." << std::endl;
 
     int fd = open("/tmp/pin_otel_packets.bin", O_RDONLY | O_CREAT, 0644);
     if (fd < 0) {
@@ -311,13 +359,21 @@ int main(int argc, char* argv[]) {
 
     MemWritePacket packet;
     auto last_check = std::chrono::steady_clock::now();
+    g_last_log_flush = last_check;
 
     while (!g_should_stop) {
+        struct stat st;
+        if (fstat(fd, &st) == 0) {
+            off_t cur = lseek(fd, 0, SEEK_CUR);
+            if (cur > st.st_size) {
+                // Файл был перезаписан новым запуском Pintool
+                lseek(fd, 0, SEEK_SET);
+            }
+        }
+
         ssize_t n = read(fd, &packet, sizeof(packet));
         if (n == sizeof(packet)) {
             ProcessPacket(packet);
-        } else if (n == 0) {
-            usleep(10000);
         } else {
             usleep(10000);
         }
@@ -327,9 +383,13 @@ int main(int argc, char* argv[]) {
             last_check = now;
             CloseIdleSpans();
         }
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - g_last_log_flush).count() >= 500) {
+            g_last_log_flush = now;
+            FlushLogs();
+        }
     }
 
-    FinalizeAllSpans();
+    FinalizeAll();
     close(fd);
     return 0;
 }

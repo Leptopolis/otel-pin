@@ -1,4 +1,5 @@
 import json
+import time
 from collections import defaultdict
 from datetime import datetime
 
@@ -9,109 +10,98 @@ from django.views.generic import ListView, DetailView
 from .models import Span, SpanEvent, LogRecord
 
 
-def parse_attributes(otel_attrs):
-    result = {}
-    for attr in otel_attrs or []:
-        key = attr.get('key')
-        value_dict = attr.get('value', {})
-
-        if 'stringValue' in value_dict:
-            result[key] = value_dict['stringValue']
-        elif 'intValue' in value_dict:
-            result[key] = int(value_dict['intValue'])
-        elif 'boolValue' in value_dict:
-            result[key] = value_dict['boolValue']
-        elif 'doubleValue' in value_dict:
-            result[key] = float(value_dict['doubleValue'])
-        elif 'arrayValue' in value_dict:
-            result[key] = value_dict['arrayValue']
-    return result
-
-
+# ------------------------------------------------------------------------------
+# Приём спанов (простой JSON от otel_helper)
+# ------------------------------------------------------------------------------
 @csrf_exempt
-def receive_traces(request):
+def receive_span(request):
     if request.method != 'POST':
         return JsonResponse({"error": "Only POST allowed"}, status=405)
 
     try:
         data = json.loads(request.body)
 
-        for resource_span in data.get('resourceSpans', []):
-            for scope_span in resource_span.get('scopeSpans', []):
-                for span_data in scope_span.get('spans', []):
-                    trace_id = span_data.get('traceId')
-                    span_id = span_data.get('spanId')
-                    name = span_data.get('name')
+        func = data.get('function', 'unknown')
+        span_id = str(data.get('span_id', f"{time.time()}"))
+        thread_id = int(data.get('thread_id', 0))
+        start_time = float(data.get('start_time', time.time()))
+        end_time = data.get('end_time')
+        if end_time is not None:
+            end_time = float(end_time)
 
-                    start_time_ns = int(span_data.get('startTimeUnixNano', 0))
-                    end_time_ns = int(span_data.get('endTimeUnixNano', 0))
+        start_dt = datetime.fromtimestamp(start_time)
+        end_dt = datetime.fromtimestamp(end_time) if end_time else None
 
-                    start_dt = datetime.fromtimestamp(start_time_ns / 1e9) if start_time_ns else datetime.now()
-                    end_dt = datetime.fromtimestamp(end_time_ns / 1e9) if end_time_ns else None
+        span_obj, _ = Span.objects.update_or_create(
+            span_id=span_id,
+            defaults={
+                'trace_id': span_id,
+                'name': f"memwrite.{func}",
+                'start_time': start_dt,
+                'end_time': end_dt,
+                'attributes': {
+                    'memory.function': func,
+                    'thread.id': thread_id,
+                }
+            }
+        )
 
-                    attributes = parse_attributes(span_data.get('attributes', []))
+        for ev in data.get('events', []):
+            ev_time = float(ev.get('time', start_time))
+            SpanEvent.objects.create(
+                span=span_obj,
+                name='memory.write',
+                time=datetime.fromtimestamp(ev_time),
+                attributes={
+                    'memory.symbol': ev.get('symbol', '<mem>'),
+                    'memory.address': int(ev.get('address', 0)),
+                    'memory.value': int(ev.get('value', 0)),
+                    'memory.size': int(ev.get('size', 0)),
+                }
+            )
 
-                    span_obj, _ = Span.objects.update_or_create(
-                        span_id=span_id,
-                        defaults={
-                            'trace_id': trace_id,
-                            'name': name,
-                            'start_time': start_dt,
-                            'end_time': end_dt,
-                            'attributes': attributes
-                        }
-                    )
-
-                    for event_data in span_data.get('events', []):
-                        event_time_ns = int(event_data.get('timeUnixNano', 0))
-                        event_dt = datetime.fromtimestamp(event_time_ns / 1e9) if event_time_ns else datetime.now()
-                        event_attrs = parse_attributes(event_data.get('attributes', []))
-
-                        SpanEvent.objects.get_or_create(
-                            span=span_obj,
-                            name=event_data.get('name'),
-                            time=event_dt,
-                            attributes=event_attrs
-                        )
-
-        return JsonResponse({"status": "success"}, status=200)
+        return JsonResponse({"status": "ok"}, status=200)
     except Exception as e:
-        print(f"Error parsing OTLP traces: {e}")
+        print(f"Error in receive_span: {e}")
         return JsonResponse({"error": str(e)}, status=400)
 
 
+# ------------------------------------------------------------------------------
+# Приём логов (пакетом от otel_helper)
+# ------------------------------------------------------------------------------
 @csrf_exempt
-def receive_logs(request):
+def receive_logs_batch(request):
     if request.method != 'POST':
         return JsonResponse({"error": "Only POST allowed"}, status=405)
 
     try:
         data = json.loads(request.body)
 
-        for resource_log in data.get('resourceLogs', []):
-            for scope_log in resource_log.get('scopeLogs', []):
-                for log_data in scope_log.get('logRecords', []):
-                    time_ns = int(log_data.get('timeUnixNano', 0))
-                    timestamp = datetime.fromtimestamp(time_ns / 1e9) if time_ns > 0 else datetime.now()
+        for item in data.get('logs', []):
+            t = float(item.get('time', time.time()))
+            LogRecord.objects.create(
+                timestamp=datetime.fromtimestamp(t),
+                severity='INFO',
+                body='Memory write detected',
+                attributes={
+                    'memory.function': item.get('function', 'unknown'),
+                    'memory.symbol': item.get('symbol', '<mem>'),
+                    'memory.address': int(item.get('address', 0)),
+                    'memory.value': int(item.get('value', 0)),
+                    'memory.size': int(item.get('size', 0)),
+                    'thread.id': int(item.get('thread_id', 0)),
+                }
+            )
 
-                    severity = log_data.get('severityText', 'INFO')
-                    body_dict = log_data.get('body', {})
-                    body = body_dict.get('stringValue', '')
-                    attributes = parse_attributes(log_data.get('attributes', []))
-
-                    LogRecord.objects.create(
-                        timestamp=timestamp,
-                        severity=severity,
-                        body=body,
-                        attributes=attributes
-                    )
-
-        return JsonResponse({"status": "success"}, status=200)
+        return JsonResponse({"status": "ok"}, status=200)
     except Exception as e:
-        print(f"Error parsing OTLP logs: {e}")
+        print(f"Error in receive_logs_batch: {e}")
         return JsonResponse({"error": str(e)}, status=400)
 
 
+# ------------------------------------------------------------------------------
+# Страницы интерфейса (без изменений)
+# ------------------------------------------------------------------------------
 class SpanListView(ListView):
     model = Span
     template_name = 'spans/span_list.html'
@@ -133,7 +123,6 @@ class LogListView(ListView):
 
 
 def is_named_variable(symbol):
-    """Возвращает True, если это реальная переменная/массив, а не <mem>/<stack/heap>"""
     if not symbol:
         return False
     return not symbol.startswith('<') and not symbol.startswith('0x')
@@ -149,13 +138,11 @@ class VariableListView(ListView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-
         events = SpanEvent.objects.select_related('span').order_by('time')
 
         grouped = defaultdict(list)
         for ev in events:
             sym = ev.attributes.get("memory.symbol", "<unknown>")
-            # Пропускаем безымянные адреса (<stack/heap>, <mem>, <mem @ 0x...>)
             if not is_named_variable(sym):
                 continue
             grouped[sym].append(ev)
@@ -166,7 +153,6 @@ class VariableListView(ListView):
                 ev.span.func_name for ev in ev_list
                 if ev.span is not None
             })
-
             variables_list.append({
                 'name': sym,
                 'count': len(ev_list),
