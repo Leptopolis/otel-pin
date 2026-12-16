@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Переменная: {{ variable_name }}</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 20px; background: #f9f9f9; }
+        .nav { margin-bottom: 20px; }
+        .nav a { margin-right: 15px; text-decoration: none; font-weight: bold; color: #007bff; }
+        .card { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        h1, h2 { color: #333; margin-top: 0; }
+        table { border-collapse: collapse; width: 100%; background: white; margin-top: 10px; }
+        th, td { border: 1px solid #ddd; padding: 10px; text-align: left; }
+        th { background-color: #4CAF50; color: white; }
+        tr:nth-child(even) { background-color: #f2f2f2; }
+        .var-badge { background: #fff3e0; color: #e65100; padding: 4px 8px; border-radius: 4px; font-family: monospace; font-weight: bold; font-size: 1.1em; }
+        .func-badge { background: #e3f2fd; color: #1565c0; padding: 4px 8px; border-radius: 4px; font-family: monospace; font-weight: bold; }
+        .value-badge { background: #e8f5e9; color: #2e7d32; padding: 4px 8px; border-radius: 4px; font-family: monospace; font-weight: bold; }
+        .stats { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+        a { text-decoration: none; color: #007bff; }
+        a:hover { text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <div class="nav">
+        <a href="{% url 'span-list' %}">Спаны (Функции)</a>
+        <a href="{% url 'variable-list' %}">Переменные</a>
+        <a href="{% url 'log-list' %}">Логи</a>
+    </div>
+
+    <a href="{% url 'variable-list' %}" style="text-decoration: none; color: #007bff;">&larr; Назад к списку переменных</a>
+
+    <div class="card" style="margin-top: 20px;">
+        <h1>История изменений: <span class="var-badge">{{ variable_name }}</span></h1>
+        <p>Всего зафиксировано записей: <strong>{{ events|length }}</strong></p>
+
+        {% if func_stats %}
+        <h2 style="font-size: 1.1em; margin-top: 15px;">Какие функции меняли эту переменную:</h2>
+        <div class="stats">
+            {% for st in func_stats %}
+                <span class="func-badge">{{ st.name }}: {{ st.count }} раз</span>
+            {% endfor %}
+        </div>
+        {% endif %}
+    </div>
+
+    <div class="card">
+        <h2>Хронология значений</h2>
+        <table>
+            <thead>
+                <tr>
+                    <th>Время</th>
+                    <th>Функция</th>
+                    <th>Записано значение</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for event in events %}
+                <tr>
+                    <td>{{ event.time|date:"H:i:s.u" }}</td>
+                    <td>
+                        {% if event.span %}
+                            <a href="{% url 'span-detail' event.span.pk %}">
+                                <span class="func-badge">{{ event.span.func_name }}</span>
+                            </a>
+                        {% else %}
+                            <span class="func-badge">&lt;unknown&gt;</span>
+                        {% endif %}
+                    </td>
+                    <td><span class="value-badge">{{ event.mem_value }}</span></td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="3">Для этой переменной пока нет записей.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</body>
+</html>

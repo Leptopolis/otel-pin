@@ -1,13 +1,15 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ru">
 <head>
     <meta charset="UTF-8">
-    <title>Span: {{ span.name }}</title>
+    <title>Span: {{ span.func_name }}</title>
     <style>
         body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 20px; background: #f9f9f9; }
+        .nav { margin-bottom: 20px; }
+        .nav a { margin-right: 15px; text-decoration: none; font-weight: bold; color: #007bff; }
         .card { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin-bottom: 20px; }
-        h1, h2 { color: #333; }
-        table { border-collapse: collapse; width: 100%; margin-top: 10px; }
+        h1, h2 { color: #333; margin-top: 0; }
+        table { border-collapse: collapse; width: 100%; margin-top: 10px; background: white; }
         th, td { border: 1px solid #ddd; padding: 10px; text-align: left; }
         th { background-color: #4CAF50; color: white; }
         tr:nth-child(even) { background-color: #f2f2f2; }
@@ -17,9 +19,15 @@
     </style>
 </head>
 <body>
+    <div class="nav">
+        <a href="{% url 'span-list' %}">Спаны (Функции)</a>
+        <a href="{% url 'variable-list' %}">Переменные</a>
+        <a href="{% url 'log-list' %}">Логи</a>
+    </div>
+
     <a href="{% url 'span-list' %}" style="text-decoration: none; color: #007bff;">&larr; Назад к списку</a>
-    
-    <div class="card">
+
+    <div class="card" style="margin-top: 20px;">
         <h1>Детали спана</h1>
         <p><strong>Функция:</strong> <span class="func-badge">{{ span.func_name }}</span></p>
         <p><strong>Время начала:</strong> {{ span.start_time|date:"Y-m-d H:i:s.u" }}</p>
@@ -41,7 +49,11 @@
                 <tr>
                     <td>{{ event.time|date:"H:i:s.u" }}</td>
                     <td><span class="func-badge">{{ span.func_name }}</span></td>
-                    <td><span class="var-badge">{{ event.mem_symbol }}</span></td>
+                    <td>
+                        <a href="{% url 'variable-detail' event.mem_symbol %}">
+                            <span class="var-badge">{{ event.mem_symbol }}</span>
+                        </a>
+                    </td>
                     <td><span class="value-badge">{{ event.mem_value }}</span></td>
                 </tr>
                 {% empty %}

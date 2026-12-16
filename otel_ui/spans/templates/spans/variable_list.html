@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Переменные и массивы</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 20px; background: #f9f9f9; }
+        .nav { margin-bottom: 20px; }
+        .nav a { margin-right: 15px; text-decoration: none; font-weight: bold; color: #007bff; }
+        .nav a.active { color: #333; text-decoration: underline; }
+        .card { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        table { border-collapse: collapse; width: 100%; background: white; margin-top: 10px; }
+        th, td { border: 1px solid #ddd; padding: 10px; text-align: left; }
+        th { background-color: #4CAF50; color: white; }
+        tr:nth-child(even) { background-color: #f2f2f2; }
+        .var-badge { background: #fff3e0; color: #e65100; padding: 4px 8px; border-radius: 4px; font-family: monospace; font-weight: bold; }
+        .func-badge { background: #e3f2fd; color: #1565c0; padding: 3px 7px; border-radius: 4px; font-family: monospace; margin-right: 5px; display: inline-block; }
+        a { text-decoration: none; color: #007bff; }
+        a:hover { text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <div class="nav">
+        <a href="{% url 'span-list' %}">Спаны (Функции)</a>
+        <a href="{% url 'variable-list' %}" class="active">Переменные</a>
+        <a href="{% url 'log-list' %}">Логи</a>
+    </div>
+
+    <div class="card">
+        <h1>Изменения по переменным и массивам</h1>
+        <table>
+            <thead>
+                <tr>
+                    <th>Переменная / Массив</th>
+                    <th>Количество записей</th>
+                    <th>Какие функции меняли</th>
+                    <th>Последнее изменение</th>
+                    <th>Действие</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for var in variables %}
+                <tr>
+                    <td><span class="var-badge">{{ var.name }}</span></td>
+                    <td>{{ var.count }}</td>
+                    <td>
+                        {% for fn in var.functions %}
+                            <span class="func-badge">{{ fn }}</span>
+                        {% empty %}
+                            —
+                        {% endfor %}
+                    </td>
+                    <td>{{ var.last_time|date:"Y-m-d H:i:s.u" }}</td>
+                    <td>
+                        <a href="{% url 'variable-detail' var.name %}">История изменений &rarr;</a>
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="5">Именованных переменных пока нет. Запустите Pintool и Helper.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</body>
+</html>

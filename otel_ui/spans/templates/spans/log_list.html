@@ -1,21 +1,24 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ru">
 <head>
     <meta charset="UTF-8">
     <title>OTel Logs</title>
     <style>
-        body { font-family: sans-serif; margin: 20px; }
-        table { border-collapse: collapse; width: 100%; }
-        th, td { border: 1px solid #ddd; padding: 8px; text-align: left; font-size: 14px;}
-        th { background-color: #f2f2f2; }
+        body { font-family: sans-serif; margin: 20px; background: #f9f9f9; }
         .nav { margin-bottom: 20px; }
         .nav a { margin-right: 15px; text-decoration: none; font-weight: bold; color: #007bff; }
-        .attr-key { color: #555; font-weight: bold; }
+        table { border-collapse: collapse; width: 100%; background: white; }
+        th, td { border: 1px solid #ddd; padding: 8px; text-align: left; font-size: 14px; }
+        th { background-color: #f2f2f2; }
+        .badge-func { background: #e3f2fd; color: #1565c0; padding: 4px 8px; border-radius: 4px; font-family: monospace; }
+        .badge-var { background: #fff3e0; color: #e65100; padding: 4px 8px; border-radius: 4px; font-family: monospace; }
+        .badge-val { background: #e8f5e9; color: #2e7d32; padding: 4px 8px; border-radius: 4px; font-family: monospace; }
     </style>
 </head>
 <body>
     <div class="nav">
-        <a href="{% url 'span-list' %}">Спаны</a>
+        <a href="{% url 'span-list' %}">Спаны (Функции)</a>
+        <a href="{% url 'variable-list' %}">Переменные</a>
         <a href="{% url 'log-list' %}">Логи</a>
     </div>
 
@@ -27,7 +30,7 @@
                 <th>Уровень</th>
                 <th>Сообщение</th>
                 <th>Функция</th>
-                <th>Адрес</th>
+                <th>Переменная</th>
                 <th>Значение</th>
             </tr>
         </thead>
@@ -37,12 +40,16 @@
                 <td>{{ log.timestamp|date:"H:i:s.u" }}</td>
                 <td>{{ log.severity }}</td>
                 <td>{{ log.body }}</td>
-                <td>{{ log.attributes.memory.function }}</td>
-                <td>0x{{ log.attributes.memory.address|stringformat:"x" }}</td>
-                <td>{{ log.attributes.memory.value }}</td>
+                <td><span class="badge-func">{{ log.func_name }}</span></td>
+                <td>
+                    <a href="{% url 'variable-detail' log.mem_symbol %}">
+                        <span class="badge-var">{{ log.mem_symbol }}</span>
+                    </a>
+                </td>
+                <td><span class="badge-val">{{ log.mem_val }}</span></td>
             </tr>
             {% empty %}
-            <tr><td colspan="6">Логов пока нет. Запустите Pintool.</td></tr>
+            <tr><td colspan="6">Логов пока нет.</td></tr>
             {% endfor %}
         </tbody>
     </table>
