@@ -26,6 +26,7 @@ void update_cookie(int value, int index) {
 }
 
 void worker_thread(int id) {
+    std::cout << "[T:" << std::this_thread::get_id() << "] worker_thread " << id << " started" << std::endl;
     for (int i = 0; i < 5; ++i) {
         shared_counter = shared_counter + 1;
         worker_array[id % 8] = id * 100 + i;
@@ -33,17 +34,19 @@ void worker_thread(int id) {
         update_cookie(id * 10 + i, (id + i) % 16);
         std::this_thread::sleep_for(std::chrono::milliseconds(8));
     }
+    std::cout << "[T:" << std::this_thread::get_id() << "] worker_thread " << id << " finished" << std::endl;
 }
 
 void audit_worker() {
+    std::cout << "[T:" << std::this_thread::get_id() << "] audit_worker started" << std::endl;
     for (int i = 0; i < 4; ++i) {
         session_token = 0x2222 + i;
         my_array[15] = 9999 + i;
         shared_counter = shared_counter + 5;
         std::this_thread::sleep_for(std::chrono::milliseconds(12));
     }
+    std::cout << "[T:" << std::this_thread::get_id() << "] audit_worker finished" << std::endl;
 }
-
 int main() {
     std::cout << "=== Complex Multi-Threaded test_app started ===" << std::endl;
     std::cout << "global_cookie addr: 0x" << std::hex << (uintptr_t)&global_cookie << std::dec << std::endl;
